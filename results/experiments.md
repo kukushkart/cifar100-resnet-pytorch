@@ -28,6 +28,7 @@ setups differed between runs.
 - CutMix probability: `0.5`
 - TTA: five shifts, each with original and horizontally flipped view
 - Best reported Public Leaderboard score: **80.60%** (`submission_v16.csv`)
+- Best reported Private Leaderboard score: **81.60%** (`submission_v16.csv`)
 
 The final full-data training run did not use a validation set for checkpoint
 selection. It saved the weights from the last epoch. Public leaderboard score
