@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Dataset and model artifacts
+data/*.npz
+checkpoints/*.pt
+checkpoints/*.pth
+*.pt
+*.pth
+
+# Generated submissions / logs
+submission*.csv
+results.json
+
+# OS
+.DS_Store
+Thumbs.db
