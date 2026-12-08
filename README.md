@@ -1,138 +1,87 @@
-# CIFAR-100 Image Classification with PyTorch
+# Online Shoppers Intention: предсказание покупки в интернет-магазине
 
-A hands-on image-classification project built around a custom ResNet-style CNN.
-The project documents architecture experiments, regularization, data augmentation,
-and test-time augmentation (TTA) on CIFAR-100.
+Бинарная классификация: закончится ли сессия посетителя покупкой (`Revenue`), по поведению в сессии (страницы, время, показатели отказов) и её контексту (месяц, тип посетителя, источник трафика). Набор данных: Online Shoppers Purchasing Intention (12 330 сессий, 17 признаков, около 15% покупок).
 
-## Result
+Все преобразования оформлены как шаги `Pipeline`, поэтому на кросс-валидации нет утечек из validation, а тест использован один раз, в самом конце.
 
-- **Best reported Kaggle Public Leaderboard score: 80.60%**
-- Submission: `submission_v16.csv`
-- Final checkpoint: `best_model_ResNet_full.pt`
-- Inference: 5 spatial shifts, each evaluated with and without horizontal flip
-  (10 views in total).
+## Почему этот датасет
 
-The score above is the Public Leaderboard result, not a claim about the private
-leaderboard score.
+Выбран потому, что на нём можно честно проверить типовые вопросы курса: сильный дисбаланс классов (метрики), заведомо коррелированные признаки (`BounceRates`/`ExitRates`, `ProductRelated`/`ProductRelated_Duration`), смесь числовых и категориальных признаков (подготовка данных) и один очень сильный признак (`PageValues`), который заставляет задуматься о надёжности результата.
 
-## Model
+## Гипотезы (сформулированы до обучения моделей)
 
-The final network is a custom ResNet-style CNN implemented from basic PyTorch
-layers. It is not an exact ResNet-18 implementation.
+1. **H1 (метрики).** Из-за дисбаланса accuracy вводит в заблуждение: у модели «всегда 0» accuracy выше 0.80, а у лучшей настоящей модели accuracy превышает F1-macro больше чем на 0.10.
+2. **H2 (мультиколлинеарность).** Удаление признаков с |r| > 0.8 не ухудшит логистическую регрессию (изменение PR-AUC по модулю меньше 0.01).
+3. **H3 (линейность).** Случайный лес обгонит логистическую регрессию по PR-AUC на тесте не меньше чем на 0.03.
+4. **H4 (важность признаков).** `PageValues` будет самым важным признаком дерева, а `ExitRates` и `ProductRelated_Duration` войдут в топ-5.
+5. **H5 (переобучение).** При глубине дерева больше 10: train accuracy при глубине 20 выше 0.97, а validation accuracy ниже своего максимума хотя бы на 0.02.
+6. **H6 (баланс классов).** `class_weight='balanced'` повысит recall покупок не меньше чем на 0.20 ценой снижения precision.
+7. **H7 (отбор признаков).** `SelectKBest` с 10 признаками не ухудшит PR-AUC логистической регрессии больше чем на 0.02.
 
-- 3x3 convolutional stem
-- Six residual blocks
-- Projection shortcuts when channel count or spatial resolution changes
-- Batch Normalization and ReLU
-- Global Average Pooling
-- Linear classifier with 100 outputs
+## Результаты
 
-Input: `(batch, 3, 32, 32)`  
-Output: `(batch, 100)` logits
+Основная метрика — PR-AUC (классы несбалансированы), гиперпараметры подбирались 5-fold стратифицированной кросс-валидацией на train. Тест (2 441 сессия, 382 покупки) использован один раз.
 
-## Experiments
+| Модель (тест, порог 0.5) | PR-AUC | ROC-AUC | Precision | Recall | F1 |
+|---|---|---|---|---|---|
+| Логистическая регрессия (`log1p`, `C = 0.1`) | 0.697 | 0.922 | 0.718 | 0.600 | 0.653 |
+| Решающее дерево (`max_depth = 15`, `min_samples_leaf = 50`) | 0.700 | 0.916 | 0.720 | 0.592 | 0.649 |
+| **Случайный лес** (400 деревьев, `max_depth = 8`) | **0.760** | **0.936** | 0.743 | 0.620 | 0.676 |
+| Случайный лес, порог 0.34 (подобран по OOF на train) | 0.760 | 0.936 | 0.645 | 0.728 | 0.684 |
 
-The original experiments explored:
+Для сравнения: у модели «всегда 0» accuracy 0.844 (на CV), у леса на тесте 0.907, зато PR-AUC 0.156 против 0.760.
 
-- Increasing CNN width
-- Random crop and random horizontal flip
-- CutMix
-- Label smoothing
-- AdamW weight decay
-- OneCycleLR
-- Exponential Moving Average (EMA)
-- Test-Time Augmentation (TTA)
+| № | Статус | Ключевая цифра |
+|---|---|---|
+| H1 | подтвердилась | accuracy 0.844 у Dummy против 0.900 у леса; PR-AUC 0.156 против 0.740 |
+| H2 | подтвердилась | ΔPR-AUC = −0.0009 при std по фолдам 0.02 |
+| H3 | подтвердилась | PR-AUC на тесте 0.760 против 0.697 (+0.063) |
+| H4 | частично | `PageValues` — №1 (75.5% важности), но `ExitRates` на 8-м месте |
+| H5 | подтвердилась (раньше, чем ожидалось) | validation accuracy 0.899 → 0.860, PR-AUC 0.690 → 0.380 |
+| H6 | подтвердилась | Δrecall = +0.245, Δprecision = −0.149 |
+| H7 | подтвердилась | ΔPR-AUC (10 признаков из 73) = −0.008 |
 
-See [`results/experiments.md`](results/experiments.md) for a compact summary.
+## Главные выводы
 
-## Repository layout
+- **Accuracy здесь почти бесполезна.** Модель «всегда 0» даёт accuracy 0.844, а хороший лес 0.90. Поэтому основная метрика — PR-AUC, а для жёстких предсказаний F1 по покупкам.
+- **`log1p` для скошенных признаков** улучшает логистическую регрессию с PR-AUC 0.635 до 0.683, причём на всех пяти фолдах. Подбор коэффициента регуляризации даёт всего +0.002.
+- **Почти всё качество держится на `PageValues`.** Без него PR-AUC всех моделей падает с 0.68–0.76 до 0.32–0.38. Признак считается по истории покупок, поэтому в реальной системе нужно проверить, доступен ли он к моменту предсказания. Это риск, а не доказанная утечка: как именно он считается, из данных не видно.
+- **Лес лучше логистической регрессии и дерева** (PR-AUC 0.760 против 0.697 и 0.700). Подобранное одиночное дерево от логистической регрессии не отличается.
+- **Переобучение дерева начинается раньше глубины 10**: максимум validation PR-AUC (0.690) на глубине 5, к глубине 10 он падает до 0.506. Регуляризацией служит минимальный размер листа, а не только глубина.
+- **Коррелированные признаки избыточны.** Время на страницах дублирует число просмотренных страниц; фильтр по корреляции и `SelectKBest` почти не меняют качество, но искажают важность признаков у деревьев.
+- **`class_weight` и снижение порога** меняют компромисс между precision и recall, а не качество ранжирования. Порог 0.34, подобранный по out-of-fold предсказаниям, поднимает recall на тесте с 0.620 до 0.728 ценой precision (0.743 → 0.645), а F1 почти не меняется (0.676 → 0.684).
+- Тест небольшой (382 покупки, одна ошибка меняет recall на 0.26 п. п.), поэтому точные значения метрик на тесте нужно читать с поправкой на шум.
 
-```text
-cifar100-resnet-pytorch/
-├── README.md
+## Что внутри
+
+```
+.
+├── research.ipynb                    # EDA, пайплайны, модели, проверка гипотез, выводы
 ├── requirements.txt
 ├── .gitignore
-├── notebooks/
-│   └── cifar100_project.ipynb
-├── src/
-│   ├── __init__.py
-│   ├── model.py
-│   └── train.py
-├── results/
-│   └── experiments.md
-├── data/
-│   └── README.md
-└── checkpoints/
-    └── README.md
+└── data/
+    └── online_shoppers_intention.csv # датасет (12 330 строк)
 ```
 
-## Setup
+Ключевые элементы ноутбука:
 
-Python 3.10+ is recommended.
+- `make_preprocessor`: `ColumnTransformer` со стандартизацией, `log1p` (`FunctionTransformer`) и one-hot;
+- сравнение моделей и подбор гиперпараметров (`GridSearchCV`, `RandomizedSearchCV`);
+- отдельные эксперименты по каждой гипотезе и проверка зависимости от `PageValues`;
+- подбор порога по out-of-fold предсказаниям и итоговая оценка на тесте.
 
-```bash
-python -m venv .venv
-```
+## Данные
 
-Activate the environment, then install dependencies:
+Ноутбук скачивает набор с Kaggle через `kagglehub`; копия файла также лежит в `data/online_shoppers_intention.csv`. Источники:
+
+- Kaggle: https://www.kaggle.com/datasets/imakash3011/online-shoppers-purchasing-intention-dataset
+- UCI Machine Learning Repository: https://archive.ics.uci.edu/dataset/468/online+shoppers+purchasing+intention+dataset
+
+## Как запустить
 
 ```bash
 pip install -r requirements.txt
+jupyter notebook research.ipynb
 ```
 
-## Data
-
-Place the competition files in the `data/` directory:
-
-```text
-data/
-├── cifar100-train.npz
-└── cifar100-test.npz
-```
-
-The expected arrays are:
-
-- `training_images`: `(50000, 32, 32, 3)`, RGB `uint8`
-- `training_labels`: `(50000,)`, class IDs from 0 to 99
-- `testing_images`: `(10000, 32, 32, 3)`, RGB `uint8`
-
-The dataset files are not included in this repository.
-
-## Final inference
-
-Put the final checkpoint here:
-
-```text
-checkpoints/best_model_ResNet_full.pt
-```
-
-Then open `notebooks/cifar100_project.ipynb` and run the cells from top to bottom.
-The notebook loads the checkpoint, runs TTA and writes `submission_v16.csv`.
-
-The checkpoint is not bundled in this archive because it was not part of the
-uploaded notebook file. Add your own copy from the training environment if you
-want the repository to run inference immediately.
-
-## Training
-
-The training implementation is in `src/train.py`. It uses:
-
-- AdamW
-- OneCycleLR
-- Cross-entropy with label smoothing
-- Random crop and horizontal flip
-- CutMix
-
-A full 120-epoch training run can take a while and requires the dataset and a
-suitable compute environment. The notebook is configured for inference with the
-already-trained final checkpoint, not to launch training automatically.
-
-## Reproducibility notes
-
-The original final model was trained on all 50,000 labeled training images for
-120 epochs. Validation-based experiments were used earlier for model and
-hyperparameter selection. The final full-data model therefore has no separate
-validation score from that final training run.
-
-The exact competition environment, data files, and checkpoint are external
-inputs and are not redistributed here.
+Для скачивания данных нужен доступ в интернет. Все случайные процессы зафиксированы (`SEED = 42`), поэтому результаты воспроизводятся. Полный запуск занимает около трёх минут.
